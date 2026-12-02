@@ -354,6 +354,33 @@ table.mini td:last-child, table.mini th:last-child { text-align: right; font-fam
 .steps-toggle .chev { display: inline-block; transition: transform .15s; }
 .steps-toggle[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .note.ref { margin-top: 4px; }
+.steps { grid-template-columns: minmax(0, 1fr); }
+.step { flex-wrap: wrap; min-width: 0; }
+.step .s-body { flex: 1 1 0; }
+.step > .subs { flex: 0 0 calc(100% - 28px); margin-left: 28px; min-width: 0; box-sizing: border-box; }
+.sub-tg { flex: none; border: 0; background: none; padding: 2px 2px 2px 6px; margin-left: auto; display: inline-flex; gap: 5px; align-items: center; color: var(--muted); font-size: .74rem; white-space: nowrap; }
+.sub-tg b { font-family: var(--f-mono); font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink-2); }
+.sub-tg .x { color: var(--danger); font-weight: 700; }
+.sub-tg .chev { display: inline-block; font-size: 1rem; line-height: 1; color: var(--accent); transition: transform .15s; }
+.sub-tg[aria-expanded="true"] .chev { transform: rotate(90deg); }
+.subs { list-style: none; margin: 6px 0 2px; padding: 2px 8px; background: var(--surface); border-radius: 8px; display: grid; grid-template-columns: minmax(0, 1fr); }
+.sub { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 3px 0; font-size: .82rem; }
+.sub + .sub { border-top: 1px dashed var(--rule-2); }
+.sub .sub-l { min-width: 0; overflow-wrap: anywhere; }
+.sub .sub-l small { color: var(--muted); margin-left: 6px; font-size: .72rem; white-space: nowrap; display: inline-block; }
+.sub > small { color: var(--muted); font-size: .72rem; }
+.sub .sub-l .was { color: var(--danger); }
+.marks { display: inline-flex; gap: 2px; background: var(--sunken); border-radius: 7px; padding: 2px; }
+.marks button { border: 0; background: transparent; width: 30px; height: 26px; border-radius: 5px; font-size: .88rem; color: var(--muted); }
+.marks button[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+.marks button[data-m="△"][aria-pressed="true"] { color: var(--hot); }
+.marks button[data-m="×"][aria-pressed="true"] { color: var(--danger); }
+.sub-del { border: 0; background: none; padding: 0 0 0 6px; color: var(--muted); font-size: .7rem; text-decoration: underline; text-underline-offset: 2px; }
+.sub-none { grid-column: 1 / -1; color: var(--muted); font-size: .76rem; padding: 4px 0; }
+.sub-add { display: flex; gap: 6px; padding: 5px 0 4px; border-top: 1px dashed var(--rule-2); }
+.subs > .sub-add:first-child { border-top: 0; }
+.sub-add input { flex: 1 1 auto; min-width: 0; font: inherit; font-size: .8rem; padding: 4px 8px; border: 1px solid var(--rule-2); border-radius: 7px; background: var(--bg, transparent); color: inherit; }
+.sub-head { font-size: .72rem; color: var(--muted); padding: 4px 0 2px; }
 .unit { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 10px; row-gap: 4px; align-items: start; }
 .unit > .chk { margin-top: 1px; }
 .unit .u-more { grid-column: 2 / -1; grid-row: 2; min-width: 0; }
@@ -1316,6 +1343,16 @@ $('#modal').addEventListener('click', e => {
   if (b && modalHandler) { const r = modalHandler(b.dataset.modal); if (r !== false) closeModal(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.target.dataset && e.target.dataset.subadd) { e.preventDefault(); subAddFrom(e.target); } });
+function subAddFrom(inp) {
+  if (!inp) return;
+  const u = unitOf(inp.dataset.subadd), i = +inp.dataset.i;
+  if (!u || !inp.value.trim()) { inp.focus(); return; }
+  const n = addSubItems(u, i, inp.value);
+  if (!n) { toast('同じ項目がもうあります'); return; }
+  inp.value = '';
+  commit();
+}
 
 /* ================= render: header ================= */
 function renderHeader() {
@@ -1636,15 +1673,102 @@ function setStepDone(u, i, done) {
     else if (u.status === 'todo') u.status = 'doing';
   } else if (isNorma(s) && u.status === 'done') { u.status = 'doing'; u.doneAt = null; }
 }
+/* ---- finer records inside a step: one row per problem (例題018, PRACTICE, [1]…) marked ○ △ × ---- */
+const MARKS = ['○', '△', '×'];
+const openSub = new Set();
+const pad0 = (n, w) => String(n).padStart(w, '0');
+function subItems(s) {
+  const out = [], seen = new Set(), push = k => { if (k && !seen.has(k)) { seen.add(k); out.push({ k, own: false }); } };
+  const t = String(s.t || '');
+  for (const m of t.matchAll(/例題\s*(\d+)(?:\s*[〜~～\-]\s*(\d+))?/g)) {
+    const a = +m[1], b = m[2] ? +m[2] : a, w = m[1].length;
+    if (b >= a && b - a < 60) for (let n = a; n <= b; n++) push('例題' + pad0(n, w));
+  }
+  if (/PRACTICE/.test(t)) push('PRACTICE');
+  for (const m of t.matchAll(/\[(\d+)\]/g)) push('[' + m[1] + ']');
+  for (const k of Array.isArray(s.add) ? s.add : []) if (!seen.has(k)) { seen.add(k); out.push({ k, own: true }); }
+  return out;
+}
+const isRedo = s => /×|解けなかった/.test(s.t || '') && /解き直|見直/.test(s.t || '');
+// for a "×の問題を解き直す" step: the problems marked × (now or before) in the same book
+function redoItems(u, i) {
+  const me = stepsOf(u)[i]; if (!me || !me.bk) return [];
+  const ks = new Set(me.k || []), out = [];
+  for (const v of state.units) stepsOf(v).forEach((x, j) => {
+    if ((v === u && j === i) || x.bk !== me.bk || !x.rec || isRedo(x)) return;
+    if (ks.size && !(x.k || []).some(k => ks.has(k))) return;
+    const where = ((x.t.match(/\d+章(?:\s*\d+節)?/) || [''])[0]).replace(/\s/g, '');
+    for (const [k, r] of Object.entries(x.rec)) if (r && (r.m === '×' || r.was === '×')) out.push({ u: v, i: j, k, r, where });
+  });
+  return out;
+}
+function subStats(u, i) {
+  const s = stepsOf(u)[i], rec = s.rec || {};
+  if (isRedo(s)) { const r = redoItems(u, i); return { n: r.length, done: r.filter(x => x.r.m !== '×').length, x: r.filter(x => x.r.m === '×').length }; }
+  const items = subItems(s);
+  return { n: items.length, done: items.filter(x => rec[x.k]).length, x: items.filter(x => rec[x.k] && rec[x.k].m === '×').length };
+}
+function marksHtml(uid, i, k, cur) {
+  return `<span class="marks" role="group" aria-label="${esc(k)} の記録">${MARKS.map(m => `<button data-action="sub-mark" data-id="${esc(uid)}" data-i="${i}" data-k="${esc(k)}" data-m="${m}" aria-pressed="${cur === m}">${m}</button>`).join('')}</span>`;
+}
+function subsHtml(u, i) {
+  const s = stepsOf(u)[i], rec = s.rec || {}, uid = u.id;
+  const dateOf = r => r && r.d ? `<small>${esc(mdOf(r.d))}</small>` : '';
+  let rows = '';
+  if (isRedo(s)) {
+    const list = redoItems(u, i);
+    rows = list.length ? `<li class="sub-head">この本で×をつけた問題（解き直したら ○ か △ に変える）</li>` + list.map(x => `<li class="sub"><span class="sub-l">${esc(x.k)}${x.where ? `<small>${esc(x.where)}</small>` : ''}${x.r.was === '×' && x.r.m !== '×' ? ` <small class="was">×→${esc(x.r.m)}</small>` : ''}</span>${dateOf(x.r) || '<span></span>'}${marksHtml(x.u.id, x.i, x.k, x.r.m)}</li>`).join('')
+      : `<li class="sub-none">まだ×をつけた問題はありません。各回の「やること」を › で開いて × をつけると、ここに集まります。</li>`;
+  } else {
+    const items = subItems(s);
+    rows = items.map(x => { const r = rec[x.k];
+      return `<li class="sub"><span class="sub-l">${esc(x.k)}${r && r.was === '×' && r.m !== '×' ? ` <small class="was">×→${esc(r.m)}</small>` : ''}${x.own ? `<button class="sub-del" data-action="sub-del" data-id="${esc(uid)}" data-i="${i}" data-k="${esc(x.k)}" aria-label="${esc(x.k)} を消す">消す</button>` : ''}</span>${dateOf(r) || '<span></span>'}${marksHtml(uid, i, x.k, r && r.m)}</li>`; }).join('');
+    if (!items.length) rows = `<li class="sub-none">細かい項目はまだありません。下の欄に問題番号を入れると追加できます（「1-8」でまとめて追加）。</li>`;
+  }
+  const add = isRedo(s) ? '' : `<li class="sub-add"><input id="sub-in-${esc(uid)}-${i}" data-subadd="${esc(uid)}" data-i="${i}" placeholder="項目を追加（例：問3、EX 1-8）" enterkeyhint="done"><button class="today-btn" data-action="sub-add" data-id="${esc(uid)}" data-i="${i}">追加</button></li>`;
+  return `<ul class="subs">${rows}${add}</ul>`;
+}
+function setSubMark(u, i, k, m) {
+  const s = stepsOf(u)[i]; if (!s) return;
+  const rec = s.rec || (s.rec = {}), cur = rec[k];
+  if (cur && cur.m === m) { if (cur.was) rec[k] = { m: cur.was, d: cur.d0 || cur.d }; else delete rec[k]; }
+  else {
+    const r = { m, d: todayStr() };
+    const was = cur ? (cur.was || (cur.m === '×' && m !== '×' ? '×' : null)) : null;
+    if (was && m !== was) { r.was = was; r.d0 = cur.d0 || cur.d; }
+    rec[k] = r;
+  }
+  if (!Object.keys(rec).length) delete s.rec;
+  // every problem recorded → the step counts as done (and comes undone if that was automatic)
+  if (isRedo(s)) return;
+  const items = subItems(s), all = items.length > 0 && items.every(x => s.rec && s.rec[x.k]);
+  if (all && !s.done) { setStepDone(u, i, true); s.auto = 1; }
+  else if (!all && s.done && s.auto) { setStepDone(u, i, false); delete s.auto; }
+}
+function addSubItems(u, i, text) {
+  const s = stepsOf(u)[i]; if (!s) return 0;
+  const have = new Set(subItems(s).map(x => x.k)), add = Array.isArray(s.add) ? s.add : [];
+  let n = 0;
+  for (const part of String(text).split(/[、,，\n]+/).map(x => x.trim()).filter(Boolean)) {
+    const m = part.match(/^(.*?)(\d+)\s*[-〜~～]\s*(\d+)$/);
+    const keys = m && +m[3] >= +m[2] && +m[3] - +m[2] < 60 ? Array.from({ length: +m[3] - +m[2] + 1 }, (_, j) => m[1] + pad0(+m[2] + j, m[2].length)) : [part];
+    for (const k of keys.map(x => x.slice(0, 40))) if (!have.has(k)) { have.add(k); add.push(k); n++; }
+  }
+  if (n) { s.add = add; if (s.done && s.auto) { setStepDone(u, i, false); delete s.auto; } }
+  return n;
+}
 function stepLi(u, i, opts = {}) {
   const s = stepsOf(u)[i];
   const moved = !s.done && s.base && s.plan && s.base !== s.plan && isNorma(s) ? `<em class="moved">↪ ${esc(mdOf(s.base))}の分</em>` : '';
   const meta = [s.b ? esc(s.b) : '', !isNorma(s) ? '<em class="kind">応用</em>' : '', opts.late ? `<em class="late">予定 ${esc(mdOf(s.plan))}</em>` : '',
     opts.showPlan && !s.done && s.plan && isNorma(s) ? `<em class="when ${s.plan < todayStr() ? 'late' : ''}">${s.plan === todayStr() ? '今日' : '予定 ' + esc(mdOf(s.plan))}</em>` : '', moved,
     s.done && /^\d{4}-/.test(s.done) && opts.showDone ? `<em class="when">${esc(mdOf(s.done))} 済</em>` : ''].filter(Boolean).join(' ');
+  const key = u.id + ':' + i, open = openSub.has(key), ss = subStats(u, i);
+  const tg = `<button class="sub-tg" data-action="toggle-sub" data-id="${esc(u.id)}" data-i="${i}" aria-expanded="${open}" aria-label="${esc(s.t)} の細かい記録を${open ? '閉じる' : '開く'}">${ss.n ? `<b>${ss.done}/${ss.n}</b>` : ''}${ss.x ? `<span class="x">×${ss.x}</span>` : ''}<span class="chev">›</span></button>`;
   return `<li class="step ${s.done ? 'done' : ''}">
     <label class="chk sm"><input type="checkbox" data-action="toggle-step" data-id="${esc(u.id)}" data-i="${i}" ${s.done ? 'checked' : ''} aria-label="${esc(s.t)} を済みにする"><span class="box"></span></label>
     <span class="s-body"><span class="s-t">${esc(s.t)}</span>${meta ? `<span class="s-meta">${meta}</span>` : ''}</span>
+    ${tg}${open ? subsHtml(u, i) : ''}
   </li>`;
 }
 
@@ -2050,7 +2174,8 @@ function cleanUnits(list, subjIds) {
     ...u, id: String(u.id), name: String(u.name).slice(0, 200), status: ok(u.status), plan: relDate(u.plan), doneAt: relDate(u.doneAt),
     steps: Array.isArray(u.steps) ? u.steps.filter(s => s && s.t).map(s => ({
       t: String(s.t), b: s.b ? String(s.b) : '', bk: s.bk ? String(s.bk) : '', k: Array.isArray(s.k) ? s.k.map(String) : [],
-      kind: s.kind === 'a' ? 'a' : 'n', plan: relDate(s.plan), base: relDate(s.base), done: relDate(s.done)
+      kind: s.kind === 'a' ? 'a' : 'n', plan: relDate(s.plan), base: relDate(s.base), done: relDate(s.done),
+      ...(s.rec && typeof s.rec === 'object' ? { rec: s.rec } : {}), ...(Array.isArray(s.add) ? { add: s.add.map(String) } : {}), ...(s.auto ? { auto: 1 } : {})
     })) : []
   }));
 }
@@ -2368,11 +2493,13 @@ function renderWeek() {
 function render() {
   const ae = document.activeElement;
   if (ae && ae.dataset && ae.dataset.memo) { renderHeader(); return; }  // don't redraw while a memo is being typed
+  const keep = ae && ae.dataset && ae.dataset.subadd ? { id: ae.id, v: ae.value } : null;  // a new item being typed survives the redraw
   renderHeader();
   if (view === 'today') renderToday();
   else if (view === 'units') renderUnits();
   else if (view === 'train') renderTrain();
   else if (view === 'timer') renderTimer();
+  if (keep) { const el = document.getElementById(keep.id); if (el) { el.value = keep.v; el.focus(); } }
 }
 
 /* ================= actions ================= */
@@ -2484,6 +2611,10 @@ document.addEventListener('click', e => {
     case 'undo-skip': undoSkip(); break;
     case 'notice-x': planNotice = null; render(); break;
     case 'logdel': { const b = state.booklog.find(x => x.id === el.dataset.k); if (b) { const k = +el.dataset.i; b.entries = b.entries.filter((_, n) => n !== k); commit(); } break; }
+    case 'toggle-sub': { const k = id + ':' + el.dataset.i; if (openSub.has(k)) openSub.delete(k); else openSub.add(k); render(); break; }
+    case 'sub-mark': { const u = unitOf(id); if (!u) break; setSubMark(u, +el.dataset.i, el.dataset.k, el.dataset.m); commit(); break; }
+    case 'sub-del': { const u = unitOf(id), st = u && stepsOf(u)[+el.dataset.i]; if (!st) break; st.add = (st.add || []).filter(k => k !== el.dataset.k); if (!st.add.length) delete st.add; if (st.rec) { delete st.rec[el.dataset.k]; if (!Object.keys(st.rec).length) delete st.rec; } commit(); break; }
+    case 'sub-add': { const inp = document.getElementById(`sub-in-${id}-${el.dataset.i}`); subAddFrom(inp); break; }
     case 'toggle-steps': { if (openSteps.has(id)) openSteps.delete(id); else openSteps.add(id); renderUnits(); break; }
     case 'xfer-reset': state.settings.xfer = {}; commit({ settings: true }); break;
     case 'open-route': {
@@ -2565,7 +2696,7 @@ document.addEventListener('change', e => {
   const el = e.target;
   if (el.closest('#modal')) return;
   if (el.matches('input[type="checkbox"][data-action="toggle-unit"]')) { const u = unitOf(el.dataset.id); if (u) { setUnitDone(u, el.checked); commit(); } return; }
-  if (el.matches('input[type="checkbox"][data-action="toggle-step"]')) { const u = unitOf(el.dataset.id); if (u) { setStepDone(u, +el.dataset.i, el.checked); commit(); } return; }
+  if (el.matches('input[type="checkbox"][data-action="toggle-step"]')) { const u = unitOf(el.dataset.id); if (u) { setStepDone(u, +el.dataset.i, el.checked); const st = stepsOf(u)[+el.dataset.i]; if (st) delete st.auto; commit(); } return; }
   if (el.dataset.xfer) {
     const xid = el.dataset.xfer, cur = transferDef(xid), clamp = v => Math.max(0, Math.min(30, Math.round(+v || 0)));
     const o = { min: cur.min, windows: cur.windows.map(w => ({ from: hm(w.from), to: hm(w.to), min: w.min })) };
