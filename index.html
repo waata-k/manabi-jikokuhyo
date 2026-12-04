@@ -478,6 +478,20 @@ table.bk td.small { font-size: .8rem; color: var(--ink-2); line-height: 1.6; }
 .ahead .ad { font-weight: 700; white-space: nowrap; }
 .ahead .ad small { font-weight: 400; color: var(--muted); margin-left: 4px; }
 .ahead .tag { margin-left: 4px; }
+.ahead li.ad-row { cursor: pointer; }
+.ahead li.ad-row .ad::after { content: ' ›'; color: var(--muted); font-weight: 400; }
+.ahead li.ad-row[aria-expanded="true"] .ad::after { content: ' ⌄'; }
+.ahead li.ad-steps { display: block; padding: 2px 0 8px 1em; border-top: 0; }
+.ad-steps ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.ad-steps .pa { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.ad-steps .pa-t { min-width: 0; font-size: .82rem; }
+.ad-steps .pa-t small { color: var(--muted); margin-left: 4px; }
+.ad-steps .pa .dot { margin-right: 4px; }
+.btn.pull { white-space: nowrap; }
+.ad-steps .pa-wait { color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.pull-next { font-size: .8rem; color: var(--muted); min-width: 0; }
+.pull-next b { color: var(--ink-2); font-weight: 600; }
+em.moved.ahead { color: var(--accent); }
 .chips-s { display: flex; gap: 4px; flex-wrap: wrap; }
 .chips-s .c { font-size: .72rem; border-radius: 6px; padding: 0 6px; font-weight: 700; color: var(--ink); background: color-mix(in srgb, var(--sc) 22%, transparent); }
 .chip.count { background: var(--accent); color: var(--on-accent); font-weight: 700; font-family: var(--f-mono); }
@@ -1343,6 +1357,7 @@ $('#modal').addEventListener('click', e => {
   if (b && modalHandler) { const r = modalHandler(b.dataset.modal); if (r !== false) closeModal(); }
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) closeModal(); });
+document.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.dataset && e.target.dataset.action === 'ahead-day') { e.preventDefault(); e.target.click(); } });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.target.dataset && e.target.dataset.subadd) { e.preventDefault(); subAddFrom(e.target); } });
 function subAddFrom(inp) {
   if (!inp) return;
@@ -1436,19 +1451,60 @@ function placeSteps(items, start) {
   });
   return moves;
 }
+// 章末の EXERCISES（k が "LC1-x" など、または題名が「1章 EXERCISES」など）は、
+// 同じ本・同じ章のまだ終わっていない内容より前の日に来ないようにする
+function exKeys(s) {
+  const out = new Set();
+  for (const k of (Array.isArray(s.k) ? s.k : [])) { const m = /^(.*\d)-x$/i.exec(k); if (m) out.add(m[1]); }
+  const m = /(\d+)\s*章\s*(?:の\s*)?(?:EXERCISES?|エクササイズ|章末問題|章末演習|まとめの?問題)/i.exec(s.t || '');
+  if (m) out.add('#' + m[1]);
+  return out;
+}
+function chapterKeys(s) {
+  const out = new Set();
+  for (const k of (Array.isArray(s.k) ? s.k : [])) { const m = /^(.*\d)-(?!x$)[^-]+$/i.exec(k); if (m) out.add(m[1]); }
+  const m = /(\d+)\s*章/.exec(s.t || '');
+  if (m) out.add('#' + m[1]);
+  return out;
+}
+function keepChapterOrder(undo) {
+  const all = [];
+  state.units.forEach(u => { if (u.status !== 'done') stepsOf(u).forEach((s, i) => { if (isNorma(s) && !s.done && s.plan) all.push({ u, i, s, ex: exKeys(s) }); }); });
+  const exs = all.filter(x => x.ex.size);
+  if (!exs.length) return [];
+  const load = {}, moves = [];
+  all.forEach(x => { load[x.s.plan] = (load[x.s.plan] || 0) + 1; });
+  for (const e of exs) {
+    let last = '';
+    for (const c of all) {
+      if (c.ex.size || c.s.bk !== e.s.bk || c.s.plan <= last) continue;
+      for (const k of chapterKeys(c.s)) if (e.ex.has(k)) { last = c.s.plan; break; }
+    }
+    if (!last || e.s.plan >= last) continue;
+    let d = last;
+    if (canReflow()) { const days = availDays(last, 14); d = days.find(x => (load[x] || 0) + 1 <= dayTarget(x)) || days[0] || last; }
+    load[e.s.plan]--; load[d] = (load[d] || 0) + 1;
+    if (undo && !undo.some(z => z.id === e.u.id && z.i === e.i)) undo.push({ id: e.u.id, i: e.i, d: e.s.plan });
+    e.s.plan = d;
+    moves.push({ u: e.u, i: e.i, d });
+  }
+  return moves;
+}
+const openAheadDay = new Set();
 let planNotice = null, reflowDone = false, reflowDay = todayStr();
 const moveDates = moves => [...new Set(moves.map(m => m.d))].sort();
 function applyMoves(moves) { for (const m of moves) { const s = stepsOf(m.u)[m.i]; if (s) s.plan = m.d; } }
 function autoReflow() {
   if (reflowDay !== todayStr()) { reflowDay = todayStr(); reflowDone = false; }
-  if (reflowDone || !canReflow()) return;
+  if (reflowDone) return;
   reflowDone = true;
   const today = todayStr();
-  const over = pendingSteps().filter(p => p.d < today);
-  if (!over.length) return;
-  const moves = placeSteps(over, today);
+  const over = canReflow() ? pendingSteps().filter(p => p.d < today) : [];
+  const moves = over.length ? placeSteps(over, today) : [];
   applyMoves(moves);
-  planNotice = { kind: 'auto', n: over.length, ds: moveDates(moves) };
+  const ex = keepChapterOrder();
+  if (!moves.length && !ex.length) return;
+  planNotice = moves.length ? { kind: 'auto', n: over.length, ds: moveDates(moves), ex: ex.length } : { kind: 'order', n: ex.length, ds: moveDates(ex) };
   commit();
 }
 function skipToday() {
@@ -1458,13 +1514,44 @@ function skipToday() {
   const undo = items.map(p => ({ id: p.u.id, i: p.i, d: p.d }));
   const moves = placeSteps(items, addDaysStr(today, 1));
   applyMoves(moves);
-  planNotice = { kind: 'skip', n: items.length, ds: moveDates(moves), undo };
+  const ex = keepChapterOrder(undo);
+  planNotice = { kind: 'skip', n: items.length, ds: moveDates(moves), undo, ex: ex.length };
   commit();
 }
 function undoSkip() {
   const n = planNotice;
   planNotice = null;
   if (n && n.undo) { for (const x of n.undo) { const u = unitOf(x.id), s = u && stepsOf(u)[x.i]; if (s) s.plan = x.d; } commit(); } else render();
+}
+
+/* ---- 先取り: pull future steps to today ---- */
+// まだ終わっていない同じ章の内容で、day より後に予定されているもの（章末 EXERCISES を先取りしてよいかの判定）
+function chapterLeftAfter(s, day) {
+  const ek = exKeys(s);
+  if (!ek.size) return [];
+  const out = [];
+  state.units.forEach(u => { if (u.status !== 'done') stepsOf(u).forEach(c => {
+    if (c === s || !isNorma(c) || c.done || !c.plan || c.plan <= day || c.bk !== s.bk || exKeys(c).size) return;
+    for (const k of chapterKeys(c)) if (ek.has(k)) { out.push(c); break; }
+  }); });
+  return out;
+}
+function aheadSteps() {
+  const today = todayStr();
+  return pendingSteps().filter(x => x.d > today).sort((a, b) => a.d.localeCompare(b.d) || a.ui - b.ui || a.i - b.i);
+}
+const nextAhead = () => aheadSteps().find(x => !chapterLeftAfter(stepsOf(x.u)[x.i], todayStr()).length) || null;
+function pullAhead(u, i) {
+  const s = u && stepsOf(u)[i], today = todayStr();
+  if (!s || s.done || !s.plan || s.plan <= today) return;
+  const left = chapterLeftAfter(s, today);
+  if (left.length) { toast(`この章の内容があと ${left.length} 件残っているので、章末の EXERCISES はまだ先取りできません`); return; }
+  const prev = planNotice && planNotice.kind === 'ahead' ? planNotice : null;
+  const undo = prev ? prev.undo : [];
+  undo.push({ id: u.id, i, d: s.plan });
+  s.plan = today;
+  planNotice = { kind: 'ahead', n: undo.length, undo, last: s.t };
+  commit();
 }
 
 /* ---- reviews & levels ---- */
@@ -1605,10 +1692,15 @@ function renderTodayPlan(items) {
   const today = todayStr();
   let h = '';
   const nt = planNotice;
-  if (nt) h += `<div class="notice" role="status"><span>${nt.kind === 'skip' ? `今日の ${nt.n} 件を ${nt.ds.map(mdOf).join('・')} に回しました。` : `やり残した ${nt.n} 件を ${nt.ds.map(mdOf).join('・')} に振り分けました。`}</span>${nt.kind === 'skip' && nt.undo ? '<button class="linklike" data-action="undo-skip">元に戻す</button>' : ''}<button class="linklike" data-action="notice-x">閉じる</button></div>`;
+  if (nt) h += `<div class="notice" role="status"><span>${nt.kind === 'ahead' ? `${nt.n > 1 ? `${nt.n} 件を` : `「${esc(nt.last)}」を`}今日に先取りしました。` : nt.kind === 'order' ? `章の内容より前の日にあった章末の EXERCISES ${nt.n} 件を、その章が終わる ${nt.ds.map(mdOf).join('・')} に移しました。` : (nt.kind === 'skip' ? `今日の ${nt.n} 件を ${nt.ds.map(mdOf).join('・')} に回しました。` : `やり残した ${nt.n} 件を ${nt.ds.map(mdOf).join('・')} に振り分けました。`) + (nt.ex ? `章末の EXERCISES ${nt.ex} 件も、その章が終わる日以降に移しました。` : '')}</span>${nt.undo ? '<button class="linklike" data-action="undo-skip">元に戻す</button>' : ''}<button class="linklike" data-action="notice-x">閉じる</button></div>`;
   const extra = [];
   for (const it of items) if (it.kind === 'unit' && it.o.status !== 'done') stepsOf(it.o).forEach((s, i) => { if (!isNorma(s) && !s.done) extra.push({ u: it.o, i }); });
   if (extra.length) h += `<details class="extra"><summary>余裕があれば：応用 <b class="mono">${extra.length}</b> 件</summary><ul class="steps">${extra.map(x => stepLi(x.u, x.i, {})).join('')}</ul></details>`;
+  const nx = nextAhead();
+  if (nx) {
+    const ns = stepsOf(nx.u)[nx.i];
+    h += `<div class="day-foot"><button class="btn pull" data-action="pull-next">先取りする</button><span class="pull-next">次の予定：<b>${esc(ns.t)}</b>（${esc(mdOf(nx.d))}）を今日に。ほかの日の分は「これからの予定」の日付を押して選べます</span></div>`;
+  }
   if (canReflow()) {
     const left = pendingSteps().filter(x => x.d <= today).length;
     h += `<div class="day-foot"><button class="btn skip" data-action="skip-today" ${left ? '' : 'disabled'}>今日はできない → 後日に回す</button><span class="note">チェックしないまま日付が変わった分は、次に開いたときに自動で後日に回ります${planCap(today) > 0 ? '' : '（今日は勉強しない日の設定です）'}</span></div>`;
@@ -1636,7 +1728,13 @@ function renderTodayPlan(items) {
       list.forEach(x => { by[x.u.subjectId] = (by[x.u.subjectId] || 0) + 1; });
       const tag = (c.full || []).includes(d) ? '全日' : (c.half || []).includes(d) ? '半分' : '';
       const dt = parseYmd(d);
-      return `<li><span class="ad">${dt.getMonth() + 1}/${dt.getDate()}<small>${WD[dt.getDay()]}</small>${tag ? `<span class="tag">${tag}</span>` : ''}</span><span class="chips-s">${Object.entries(by).map(([sid, n]) => { const s = subjOf(sid); return `<span class="c" style="--sc:${s ? slot(s.color) : 'var(--muted)'}">${esc(s ? s.name : '他')} ${n}</span>`; }).join('') || '<span class="muted">予定なし</span>'}</span><span class="mono muted">${list.length} 件</span></li>`;
+      const op = list.length && openAheadDay.has(d);
+      const row = `<li class="${list.length ? 'ad-row' : ''}" ${list.length ? `data-action="ahead-day" data-d="${d}" role="button" tabindex="0" aria-expanded="${op}"` : ''}><span class="ad">${dt.getMonth() + 1}/${dt.getDate()}<small>${WD[dt.getDay()]}</small>${tag ? `<span class="tag">${tag}</span>` : ''}</span><span class="chips-s">${Object.entries(by).map(([sid, n]) => { const s = subjOf(sid); return `<span class="c" style="--sc:${s ? slot(s.color) : 'var(--muted)'}">${esc(s ? s.name : '他')} ${n}</span>`; }).join('') || '<span class="muted">予定なし</span>'}</span><span class="mono muted">${list.length} 件</span></li>`;
+      if (!op) return row;
+      return row + `<li class="ad-steps"><ul>${list.sort((a, b) => a.ui - b.ui || a.i - b.i).map(x => {
+        const st = stepsOf(x.u)[x.i], sj = subjOf(x.u.subjectId), blocked = chapterLeftAfter(st, today).length;
+        return `<li class="pa"><span class="pa-t">${sj ? `<span class="dot" style="--sc:${slot(sj.color)}"></span>` : ''}${esc(st.t)}<small>${esc(x.u.name)}</small></span>${blocked ? '<span class="pa-wait">章の内容のあと</span>' : `<button class="linklike" data-action="pull-step" data-id="${esc(x.u.id)}" data-i="${x.i}">今日やる</button>`}</li>`;
+      }).join('')}</ul></li>`;
     }).join('')}</ul>`;
     ah.open = wasOpen;
   } else ah.hidden = true;
@@ -1759,7 +1857,7 @@ function addSubItems(u, i, text) {
 }
 function stepLi(u, i, opts = {}) {
   const s = stepsOf(u)[i];
-  const moved = !s.done && s.base && s.plan && s.base !== s.plan && isNorma(s) ? `<em class="moved">↪ ${esc(mdOf(s.base))}の分</em>` : '';
+  const moved = !s.done && s.base && s.plan && s.base !== s.plan && isNorma(s) ? (s.plan < s.base ? `<em class="moved ahead">先取り（${esc(mdOf(s.base))}の分）</em>` : `<em class="moved">↪ ${esc(mdOf(s.base))}の分</em>`) : '';
   const meta = [s.b ? esc(s.b) : '', !isNorma(s) ? '<em class="kind">応用</em>' : '', opts.late ? `<em class="late">予定 ${esc(mdOf(s.plan))}</em>` : '',
     opts.showPlan && !s.done && s.plan && isNorma(s) ? `<em class="when ${s.plan < todayStr() ? 'late' : ''}">${s.plan === todayStr() ? '今日' : '予定 ' + esc(mdOf(s.plan))}</em>` : '', moved,
     s.done && /^\d{4}-/.test(s.done) && opts.showDone ? `<em class="when">${esc(mdOf(s.done))} 済</em>` : ''].filter(Boolean).join(' ');
@@ -2609,6 +2707,9 @@ document.addEventListener('click', e => {
     case 'memo': { openMemo = openMemo === id ? null : id; render(); if (openMemo) { const t = document.getElementById('memo-' + id); if (t) t.focus(); } break; }
     case 'skip-today': skipToday(); break;
     case 'undo-skip': undoSkip(); break;
+    case 'pull-next': { const x = nextAhead(); if (x) pullAhead(x.u, x.i); break; }
+    case 'pull-step': pullAhead(unitOf(id), +el.dataset.i); break;
+    case 'ahead-day': { const d = el.dataset.d; if (openAheadDay.has(d)) openAheadDay.delete(d); else openAheadDay.add(d); render(); break; }
     case 'notice-x': planNotice = null; render(); break;
     case 'logdel': { const b = state.booklog.find(x => x.id === el.dataset.k); if (b) { const k = +el.dataset.i; b.entries = b.entries.filter((_, n) => n !== k); commit(); } break; }
     case 'toggle-sub': { const k = id + ':' + el.dataset.i; if (openSub.has(k)) openSub.delete(k); else openSub.add(k); render(); break; }
